@@ -642,14 +642,19 @@ textarea:focus{outline:none;border-color:var(--fuchsia);}
       return {value: JSON.stringify(rows[0].value)};
     },
     async getParts(k){
-      const r=await fetch(URL_+"?key=eq."+encodeURIComponent(k)+"&select=eleves:value->eleves,corbeille:value->corbeille",{headers:H,cache:"no-store"});
+      const r=await fetch(URL_+"?key=eq."+encodeURIComponent(k)+"&select=eleves:value->eleves,corbeille:value->corbeille,factures:value->factures,facturesSupprimees:value->facturesSupprimees",{headers:H,cache:"no-store"});
       if(!r.ok) throw new Error("load failed "+r.status);
       const rows=await r.json();
       return rows.length ? rows[0] : null;
     },
     async set(k,v){
       const r=await fetch(URL_+"?on_conflict=key",{method:"POST",headers:Object.assign({Prefer:"resolution=merge-duplicates,return=minimal"},H),body:JSON.stringify({key:k,value:JSON.parse(v),updated_at:new Date().toISOString()}),keepalive:v.length<60000});
-      if(!r.ok) throw new Error("save failed "+r.status);
+      if(!r.ok){
+        let t=""; try{ t=await r.text(); }catch(_){}
+        const e=new Error("save failed "+r.status);
+        if(t.indexOf("PRINTANIA_PAGE_ANCIENNE")>=0) e.stale=true;
+        throw e;
+      }
     }
   };
 })();
@@ -1166,15 +1171,28 @@ async function fusionnerAvantSauvegarde(){
     const manquants = dist.corbeille.filter(c=>c && c.id && !locaux.has(c.id) && !CORBEILLE_RETIREES_ICI.has(c.id) && joursRestantsCorbeille(c) > 0);
     if(manquants.length) DB.corbeille.push(...manquants);
   }
+  // Paiements enregistrés depuis un autre appareil : conservés (sauf supprimés volontairement).
+  if(Array.isArray(dist.factures) && Array.isArray(DB.factures)){
+    const supp = new Set([...(DB.facturesSupprimees||[]), ...(Array.isArray(dist.facturesSupprimees)?dist.facturesSupprimees:[])]);
+    const locaux = new Set(DB.factures.map(f=>f && f.id));
+    const manquants = dist.factures.filter(f=>f && f.id && !locaux.has(f.id) && !supp.has(f.id));
+    if(manquants.length) DB.factures.push(...manquants);
+  }
+  if(Array.isArray(dist.facturesSupprimees)){
+    DB.facturesSupprimees = Array.from(new Set([...(DB.facturesSupprimees||[]), ...dist.facturesSupprimees]));
+  }
 }
-function alerteSauvegarde(show){
+const PROTECTION_VERSION = 3;
+function alerteSauvegarde(show, ancienne){
   let b = document.getElementById('save-fail-banner');
   if(!show){ if(b) b.remove(); return; }
-  if(b) return;
+  if(b){ if(ancienne) b.textContent = "⚠️ Cette page est ancienne : actualisez-la puis refaites l'action. Vos données enregistrées sont intactes."; return; }
   b = document.createElement('div');
   b.id = 'save-fail-banner';
   b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#b42318;color:#fff;padding:10px 16px;text-align:center;font:600 14px sans-serif;';
-  b.textContent = "⚠️ Le dernier enregistrement n'a pas pu être fait (connexion). Ne fermez pas la page : vérifiez internet puis refaites l'action.";
+  b.textContent = ancienne
+    ? "⚠️ Cette page est ancienne : actualisez-la puis refaites l'action. Vos données enregistrées sont intactes."
+    : "⚠️ Le dernier enregistrement n'a pas pu être fait (connexion). Ne fermez pas la page : vérifiez internet puis refaites l'action.";
   document.body.appendChild(b);
 }
 async function saveDB(){
@@ -1182,11 +1200,13 @@ async function saveDB(){
   for(let attempt=0; attempt<3; attempt++){
     try{
       await fusionnerAvantSauvegarde();
+      DB._protection = PROTECTION_VERSION;
       await window.storage.set('printania_db', JSON.stringify(DB), SHARED);
       alerteSauvegarde(false);
       return true;
     }catch(e){
       console.error('save error', e);
+      if(e && e.stale){ alerteSauvegarde(true, true); return false; }
       await new Promise(r=>setTimeout(r, 1000*(attempt+1)));
     }
   }
@@ -3307,6 +3327,8 @@ async function deleteFacture(id){
   if(!canDeleteItem(DB.factures.find(x=>x.id===id))) return toast('Permission refusée.','error');
   if(!confirm('Supprimer ce paiement ?')) return;
   DB.factures = DB.factures.filter(x=>x.id!==id);
+  if(!Array.isArray(DB.facturesSupprimees)) DB.facturesSupprimees = [];
+  DB.facturesSupprimees.push(id);
   await saveDB(); toast('Paiement supprimé.','warn'); refresh();
 }
 

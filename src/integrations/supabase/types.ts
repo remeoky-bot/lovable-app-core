@@ -64,7 +64,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      printania_merge_by_id: {
+        Args: { excluded: Json; new_arr: Json; old_arr: Json }
+        Returns: Json
+      }
     }
     Enums: {
       [_ in never]: never
